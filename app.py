@@ -58,7 +58,7 @@ SITIO_WEB = "www.communitylawgroup.com"
 
 TAMANO_LOGO = 120
 LOGO_WIDTH = 120
-LOGO_MAX_BYTES = 8000
+LOGO_MAX_BYTES = 15000
 
 ZONA_HORARIA = pytz.timezone('America/Bogota')
 
@@ -75,37 +75,39 @@ def get_image_from_github(url):
 
 
 def optimizar_logo(logo_bytes, target_width=LOGO_WIDTH, max_bytes=LOGO_MAX_BYTES):
+    """
+    Redimensiona el logo conservando transparencia (PNG con canal alfa).
+    Si pesa demasiado, reduce el ancho progresivamente. Nunca aplana a blanco.
+    """
     if logo_bytes is None:
         return None, None
     try:
         original = Image.open(BytesIO(logo_bytes))
-        if original.mode in ('RGBA', 'LA', 'P'):
+
+        # Conservar transparencia si existe
+        if original.mode not in ('RGBA', 'LA'):
             original = original.convert('RGBA')
-            rgb = Image.new("RGB", original.size, (255, 255, 255))
-            rgb.paste(original, mask=original.split()[-1])
-        else:
-            rgb = original.convert("RGB")
 
-        w, h = rgb.size
+        w, h = original.size
         target_height = int(target_width * (h / w))
-        img = rgb.resize((target_width, target_height), Image.Resampling.LANCZOS)
+        img = original.resize((target_width, target_height), Image.Resampling.LANCZOS)
 
-        for quality in (85, 75, 65, 55, 45, 35):
-            out = BytesIO()
-            img.save(out, format='JPEG', quality=quality, optimize=True)
-            data = out.getvalue()
+        # Guardar PNG con transparencia, optimizando peso
+        out = BytesIO()
+        img.save(out, format='PNG', optimize=True)
+        data = out.getvalue()
+
+        # Si excede el límite, reducir ancho progresivamente (sin perder alfa)
+        for width in (110, 100, 90, 80, 70, 60):
             if len(data) <= max_bytes:
-                return data, 'jpeg'
-
-        for width in (100, 80):
+                break
             th = int(width * (h / w))
-            small = img.resize((width, th), Image.Resampling.LANCZOS)
+            small = original.resize((width, th), Image.Resampling.LANCZOS)
             out = BytesIO()
-            small.save(out, format='JPEG', quality=75, optimize=True)
+            small.save(out, format='PNG', optimize=True)
             data = out.getvalue()
-            if len(data) <= max_bytes:
-                return data, 'jpeg'
-        return data, 'jpeg'
+
+        return data, 'png'
     except Exception:
         return logo_bytes, 'png'
 
@@ -478,7 +480,7 @@ def generar_html_pendientes(usuario_info, df_usuario, logo_cid=None):
 # ============================================================
 
 def enviar_correo(smtp_server, smtp_port, smtp_username, smtp_password,
-                  to_emails, cc_emails, subject, html_body, logo_bytes=None):
+                  to_emails, cc_emails, subject, html_body, logo_bytes=None, logo_mime='png'):
     try:
         msg = MIMEMultipart('related')
         msg['Subject'] = subject
@@ -497,7 +499,7 @@ def enviar_correo(smtp_server, smtp_port, smtp_username, smtp_password,
                 cid = "company_logo_cid"
                 img = MIMEImage(logo_bytes)
                 img.add_header('Content-ID', f'<{cid}>')
-                img.add_header('Content-Disposition', 'inline', filename='logo.jpeg')
+                img.add_header('Content-Disposition', 'inline', filename=f'logo.{logo_mime}')
                 img.add_header('X-Attachment-Id', cid)
                 img.add_header('Content-Transfer-Encoding', 'base64')
                 msg.attach(img)
@@ -691,7 +693,7 @@ def procesar_y_enviar(df_names, df_inc, tipo, smtp_server, smtp_port, smtp_usern
             continue
 
         ok, err = enviar_correo(smtp_server, smtp_port, smtp_username, smtp_password,
-                                to_emails, cc_emails, asunto, html, logo_bytes)
+                                to_emails, cc_emails, asunto, html, logo_bytes, logo_mime)
         resultados.append({
             'usuario': info['nombre'],
             'estado': '✅ Enviado' if ok else f'❌ {err[:80]}',
